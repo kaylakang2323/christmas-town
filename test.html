@@ -265,13 +265,14 @@ const SB_URL='https://emffhqseygsvoxqnmipv.supabase.co';
 const SB_KEY='sb_publishable_2WB1tSeKFinpDLhw_XTvQQ_RKdAMlU_';
 const sb=window.supabase.createClient(SB_URL,SB_KEY,{realtime:{params:{eventsPerSecond:20}}});
 const MY_ID='p'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
-let meState=null,roomReady=false,pch=null,lastTrackAt=0,trackTimer=null,reconnectTimer=null,lastHb=0;
+let meState=null,roomReady=false,pch=null,lastTrackAt=0,trackTimer=null,reconnectTimer=null,lastHb=0,connectingCh=false;
 const trackTimes=[];
 const presenceMap=new Map(),liveMap=new Map(),idCache=new Map();
 function bcast(ev,payload){try{if(pch&&pch.state==='joined')pch.send({type:'broadcast',event:ev,payload:Object.assign({k:MY_ID},payload)})}catch(e){}}
 function findPeer(k){for(const a of Object.values(peers)){if(a&&a.key===k)return a}return null}
 function roomPeers(){const out=[];for(const [k,p] of presenceMap){const lv=liveMap.get(k);out.push({peer:k,isMe:k===MY_ID,presence:{n:p.n,lk:p.lk,s:p.s,c:p.c,x:(lv&&lv.x!=null)?lv.x:p.x,z:(lv&&lv.z!=null)?lv.z:p.z,sl:lv&&lv.sl?1:0}})}return out}
 const room={presence(o){meState=o;trackIdentity()},peers:roomPeers};
+function rtLog(status,err){if(!window.__errs)return;(window.__rtlog=window.__rtlog||[]).push([Date.now(),status,err?(err.message?String(err.message).slice(0,160):String(err)):''])}
 function trackIdentity(){
  if(!meState||!pch||pch.state!=='joined')return;
  const now=Date.now();while(trackTimes.length&&now-trackTimes[0]>30000)trackTimes.shift();
@@ -282,29 +283,36 @@ function trackIdentity(){
  try{const pr=pch.track(meState);if(pr&&pr.catch)pr.catch(()=>{})}catch(e){}
 }
 function sendLive(){bcast('mv',{x:+st.x.toFixed(1),z:+st.z.toFixed(1),sl:st.sled})}
-function scheduleReconnect(){if(reconnectTimer)return;reconnectTimer=setTimeout(()=>{reconnectTimer=null;connectChannel()},3000)}
-function connectChannel(){
- if(pch){try{sb.removeChannel(pch)}catch(e){}}
- pch=sb.channel('christmas-town',{config:{presence:{key:MY_ID}}});
- pch.on('presence',{event:'sync'},()=>{
-  const st=pch.presenceState(),m=new Map();
-  for(const k in st){const arr=st[k];if(!arr||!arr.length)continue;const p=arr[arr.length-1];
-   if(k===MY_ID){m.set(k,p);idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c})}
-   else{const ic=idCache.get(k);if(ic){m.set(k,Object.assign({},p,{n:ic.n,lk:ic.lk,s:ic.s,c:ic.c}))}else{idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c});m.set(k,p)}}}
-  presenceMap.clear();for(const [k,v] of m)presenceMap.set(k,v);
-  for(const k of [...liveMap.keys()])if(!m.has(k))liveMap.delete(k);
-  for(const k of [...idCache.keys()])if(!m.has(k))idCache.delete(k);
-  roomReady=true;
- });
- pch.on('broadcast',{event:'mv'},({payload:p})=>{if(!p||p.k===MY_ID)return;liveMap.set(p.k,{x:p.x,z:p.z,sl:p.sl?1:0})});
- pch.on('broadcast',{event:'id'},({payload:p})=>{if(!p||p.k===MY_ID)return;idCache.set(p.k,{n:p.n,lk:p.lk,s:p.s,c:p.c});const cur=presenceMap.get(p.k);if(cur){cur.n=p.n;cur.lk=p.lk;cur.s=p.s;cur.c=p.c}});
- pch.on('broadcast',{event:'say'},({payload:p})=>{const a=findPeer(p.k);if(a&&p.m){a.w=p.w;a.msg=p.m}});
- pch.on('broadcast',{event:'ball'},({payload:p})=>{const a=findPeer(p.k);if(a&&a.th!==p.t){a.th=p.t;throwBall(p.x,p.z,p.tx,p.tz)}});
- pch.on('broadcast',{event:'light'},({payload:p})=>{const a=findPeer(p.k);if(a)a.lt=p.t;if(!cer&&p.t>Date.now()-4000)startCer()});
- pch.subscribe(status=>{
-  if(status==='SUBSCRIBED'){roomReady=true;lastTrackAt=0;trackTimes.length=0;trackIdentity();sendLive()}
-  else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){roomReady=false;presenceMap.clear();liveMap.clear();scheduleReconnect()}
- });
+function scheduleReconnect(){if(reconnectTimer||connectingCh)return;reconnectTimer=setTimeout(()=>{reconnectTimer=null;connectChannel()},2000)}
+async function connectChannel(){
+ if(connectingCh)return;connectingCh=true;
+ try{
+  if(pch){const old=pch;pch=null;try{await sb.removeChannel(old)}catch(e){}}
+  const ch=sb.channel('christmas-town',{config:{presence:{key:MY_ID}}});
+  pch=ch;
+  ch.on('presence',{event:'sync'},()=>{
+   if(ch!==pch)return;
+   const st=ch.presenceState(),m=new Map();
+   for(const k in st){const arr=st[k];if(!arr||!arr.length)continue;const p=arr[arr.length-1];
+    if(k===MY_ID){m.set(k,p);idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c})}
+    else{const ic=idCache.get(k);if(ic){m.set(k,Object.assign({},p,{n:ic.n,lk:ic.lk,s:ic.s,c:ic.c}))}else{idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c});m.set(k,p)}}}
+   presenceMap.clear();for(const [k,v] of m)presenceMap.set(k,v);
+   for(const k of [...liveMap.keys()])if(!m.has(k))liveMap.delete(k);
+   for(const k of [...idCache.keys()])if(!m.has(k))idCache.delete(k);
+   roomReady=true;
+  });
+  ch.on('broadcast',{event:'mv'},({payload:p})=>{if(ch!==pch||!p||p.k===MY_ID)return;liveMap.set(p.k,{x:p.x,z:p.z,sl:p.sl?1:0})});
+  ch.on('broadcast',{event:'id'},({payload:p})=>{if(ch!==pch||!p||p.k===MY_ID)return;idCache.set(p.k,{n:p.n,lk:p.lk,s:p.s,c:p.c});const cur=presenceMap.get(p.k);if(cur){cur.n=p.n;cur.lk=p.lk;cur.s=p.s;cur.c=p.c}});
+  ch.on('broadcast',{event:'say'},({payload:p})=>{if(ch!==pch||!p)return;const a=findPeer(p.k);if(a&&p.m){a.w=p.w;a.msg=p.m}});
+  ch.on('broadcast',{event:'ball'},({payload:p})=>{if(ch!==pch||!p)return;const a=findPeer(p.k);if(a&&a.th!==p.t){a.th=p.t;throwBall(p.x,p.z,p.tx,p.tz)}});
+  ch.on('broadcast',{event:'light'},({payload:p})=>{if(ch!==pch||!p)return;const a=findPeer(p.k);if(a)a.lt=p.t;if(!cer&&p.t>Date.now()-4000)startCer()});
+  ch.subscribe((status,err)=>{
+   if(ch!==pch)return;
+   if(status==='SUBSCRIBED'){roomReady=true;lastTrackAt=0;trackTimes.length=0;trackIdentity();sendLive()}
+   else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){roomReady=false;presenceMap.clear();liveMap.clear();rtLog(status,err);scheduleReconnect()}
+  });
+ }catch(e){rtLog('connect-error',e)}
+ connectingCh=false;
 }
 connectChannel();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!pch||pch.state!=='joined')scheduleReconnect();else{trackIdentity();sendLive()}}});
@@ -320,6 +328,7 @@ const db={collection(name){
   onSnapshot(cb){load(cb);if(chan)sb.removeChannel(chan);chan=sb.channel('db-'+name+'-'+MY_ID).on('postgres_changes',{event:'*',schema:'public',table:name},()=>load(cb)).subscribe()}
  };
 }};
+
 const hs=new T.Shape();hs.moveTo(0,-1.6);hs.bezierCurveTo(-.2,-1.3,-1.8,-.3,-1.8,.7);hs.bezierCurveTo(-1.8,1.6,-.7,2,0,1.2);hs.bezierCurveTo(.7,2,1.8,1.6,1.8,.7);hs.bezierCurveTo(1.8,-.3,.2,-1.3,0,-1.6);
 const heartG=new T.ExtrudeGeometry(hs,{depth:.7,bevelEnabled:true,bevelThickness:.5,bevelSize:.4,bevelSegments:4,curveSegments:14});heartG.translate(0,0,-.35);heartG.scale(1.1,1.1,1.1);
 const strG=new T.CylinderGeometry(.07,.07,1,5),pickG=new T.SphereGeometry(3,8,6),hm={};
