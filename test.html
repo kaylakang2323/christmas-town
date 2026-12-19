@@ -266,6 +266,7 @@ const SB_KEY='sb_publishable_2WB1tSeKFinpDLhw_XTvQQ_RKdAMlU_';
 const sb=window.supabase.createClient(SB_URL,SB_KEY,{realtime:{params:{eventsPerSecond:20}}});
 const MY_ID='p'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
 let meState=null,roomReady=false,pch=null,lastTrackAt=0,trackTimer=null,reconnectTimer=null,lastHb=0;
+const trackTimes=[];
 const presenceMap=new Map(),liveMap=new Map(),idCache=new Map();
 function bcast(ev,payload){try{if(pch&&pch.state==='joined')pch.send({type:'broadcast',event:ev,payload:Object.assign({k:MY_ID},payload)})}catch(e){}}
 function findPeer(k){for(const a of Object.values(peers)){if(a&&a.key===k)return a}return null}
@@ -273,9 +274,11 @@ function roomPeers(){const out=[];for(const [k,p] of presenceMap){const lv=liveM
 const room={presence(o){meState=o;trackIdentity()},peers:roomPeers};
 function trackIdentity(){
  if(!meState||!pch||pch.state!=='joined')return;
- const wait=7500-(Date.now()-lastTrackAt);
+ const now=Date.now();while(trackTimes.length&&now-trackTimes[0]>30000)trackTimes.shift();
+ let wait=Math.max(0,1500-(now-lastTrackAt));
+ if(trackTimes.length>=4)wait=Math.max(wait,30000-(now-trackTimes[0])+250);
  if(wait>0){if(!trackTimer)trackTimer=setTimeout(()=>{trackTimer=null;trackIdentity()},wait);return}
- lastTrackAt=Date.now();
+ lastTrackAt=now;trackTimes.push(now);
  try{const pr=pch.track(meState);if(pr&&pr.catch)pr.catch(()=>{})}catch(e){}
 }
 function sendLive(){bcast('mv',{x:+st.x.toFixed(1),z:+st.z.toFixed(1),sl:st.sled})}
@@ -285,8 +288,9 @@ function connectChannel(){
  pch=sb.channel('christmas-town',{config:{presence:{key:MY_ID}}});
  pch.on('presence',{event:'sync'},()=>{
   const st=pch.presenceState(),m=new Map();
-  for(const k in st){const arr=st[k];if(!arr||!arr.length)continue;const p=arr[arr.length-1];let ic=idCache.get(k);
-   if(ic){m.set(k,Object.assign({},p,{n:ic.n,lk:ic.lk,s:ic.s,c:ic.c}))}else{idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c});m.set(k,p)}}
+  for(const k in st){const arr=st[k];if(!arr||!arr.length)continue;const p=arr[arr.length-1];
+   if(k===MY_ID){m.set(k,p);idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c})}
+   else{const ic=idCache.get(k);if(ic){m.set(k,Object.assign({},p,{n:ic.n,lk:ic.lk,s:ic.s,c:ic.c}))}else{idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c});m.set(k,p)}}}
   presenceMap.clear();for(const [k,v] of m)presenceMap.set(k,v);
   for(const k of [...liveMap.keys()])if(!m.has(k))liveMap.delete(k);
   for(const k of [...idCache.keys()])if(!m.has(k))idCache.delete(k);
@@ -298,7 +302,7 @@ function connectChannel(){
  pch.on('broadcast',{event:'ball'},({payload:p})=>{const a=findPeer(p.k);if(a&&a.th!==p.t){a.th=p.t;throwBall(p.x,p.z,p.tx,p.tz)}});
  pch.on('broadcast',{event:'light'},({payload:p})=>{const a=findPeer(p.k);if(a)a.lt=p.t;if(!cer&&p.t>Date.now()-4000)startCer()});
  pch.subscribe(status=>{
-  if(status==='SUBSCRIBED'){roomReady=true;lastTrackAt=0;trackIdentity();sendLive()}
+  if(status==='SUBSCRIBED'){roomReady=true;lastTrackAt=0;trackTimes.length=0;trackIdentity();sendLive()}
   else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){roomReady=false;presenceMap.clear();liveMap.clear();scheduleReconnect()}
  });
 }
