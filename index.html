@@ -259,30 +259,50 @@ const st={x:0,z:0,tx:0,tz:0,n:['하늘','별이','보미','소라','나리','다
 const npcs=[];for(let i=0;i<20;i++){const a=i/20*6.28+R(-.1,.1),r=R(38,50),p=who(0,null,true,i,{sx:i%2,c:i%6,h:(i>>1)%2,sc:i%4,cp:(i+3)%6,hr:(i>>1)%5,hc:(i*5)%6});p.g.position.set(Math.cos(a)*r,0,Math.sin(a)*r);p.g.rotation.y=Math.atan2(-Math.cos(a),-Math.sin(a));p.nx=R(500,9000)+Date.now();npcs.push(p)}
 // wishes
 const orn=new T.Group(),om={};scene.add(orn);let placing=null;
-// ===== Supabase: realtime room (Presence + Broadcast) & wish/snowman DB =====
+// ===== Supabase: realtime room (Presence=identity, Broadcast=live state) & wish/snowman DB =====
 const SB_URL='https://emffhqseygsvoxqnmipv.supabase.co';
 const SB_KEY='sb_publishable_2WB1tSeKFinpDLhw_XTvQQ_RKdAMlU_';
 const sb=window.supabase.createClient(SB_URL,SB_KEY,{realtime:{params:{eventsPerSecond:20}}});
 const MY_ID='p'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
-let meState=null,roomReady=false,pch=null;
-const presenceMap=new Map();
-function bcast(ev,payload){try{if(pch)pch.send({type:'broadcast',event:ev,payload:Object.assign({k:MY_ID},payload)})}catch(e){}}
+let meState=null,roomReady=false,pch=null,lastTrackAt=0,trackTimer=null,reconnectTimer=null,lastHb=0;
+const presenceMap=new Map(),liveMap=new Map(),idCache=new Map();
+function bcast(ev,payload){try{if(pch&&pch.state==='joined')pch.send({type:'broadcast',event:ev,payload:Object.assign({k:MY_ID},payload)})}catch(e){}}
 function findPeer(k){for(const a of Object.values(peers)){if(a&&a.key===k)return a}return null}
-const room={
- presence(o){meState=o;if(roomReady&&pch){try{const pr=pch.track(o);if(pr&&pr.catch)pr.catch(()=>{})}catch(e){}}},
- peers(){const out=[];for(const [k,p] of presenceMap)out.push({peer:k,presence:p,isMe:k===MY_ID});return out}
-};
-pch=sb.channel('christmas-town',{config:{presence:{key:MY_ID}}});
-pch.on('presence',{event:'sync'},()=>{
- const st=pch.presenceState(),m=new Map();
- for(const k in st){const arr=st[k];if(arr&&arr.length)m.set(k,arr[arr.length-1])}
- presenceMap.clear();for(const [k,v] of m)presenceMap.set(k,v);
- roomReady=true;
-});
-pch.on('broadcast',{event:'say'},({payload:p})=>{const a=findPeer(p.k);if(a&&p.m){a.w=p.w;a.msg=p.m}});
-pch.on('broadcast',{event:'ball'},({payload:p})=>{const a=findPeer(p.k);if(a&&a.th!==p.t){a.th=p.t;throwBall(p.x,p.z,p.tx,p.tz)}});
-pch.on('broadcast',{event:'light'},({payload:p})=>{const a=findPeer(p.k);if(a)a.lt=p.t;if(!cer&&p.t>Date.now()-4000)startCer()});
-pch.subscribe(st=>{if(st==='SUBSCRIBED'){roomReady=true;if(meState){try{const pr=pch.track(meState);if(pr&&pr.catch)pr.catch(()=>{})}catch(e){}}}});
+function roomPeers(){const out=[];for(const [k,p] of presenceMap){const lv=liveMap.get(k);out.push({peer:k,isMe:k===MY_ID,presence:{n:p.n,lk:p.lk,s:p.s,c:p.c,x:(lv&&lv.x!=null)?lv.x:p.x,z:(lv&&lv.z!=null)?lv.z:p.z,sl:lv&&lv.sl?1:0}})}return out}
+const room={presence(o){meState=o;trackIdentity()},peers:roomPeers};
+function trackIdentity(){
+ if(!meState||!pch||pch.state!=='joined')return;
+ const wait=7500-(Date.now()-lastTrackAt);
+ if(wait>0){if(!trackTimer)trackTimer=setTimeout(()=>{trackTimer=null;trackIdentity()},wait);return}
+ lastTrackAt=Date.now();
+ try{const pr=pch.track(meState);if(pr&&pr.catch)pr.catch(()=>{})}catch(e){}
+}
+function sendLive(){bcast('mv',{x:+st.x.toFixed(1),z:+st.z.toFixed(1),sl:st.sled})}
+function scheduleReconnect(){if(reconnectTimer)return;reconnectTimer=setTimeout(()=>{reconnectTimer=null;connectChannel()},3000)}
+function connectChannel(){
+ if(pch){try{sb.removeChannel(pch)}catch(e){}}
+ pch=sb.channel('christmas-town',{config:{presence:{key:MY_ID}}});
+ pch.on('presence',{event:'sync'},()=>{
+  const st=pch.presenceState(),m=new Map();
+  for(const k in st){const arr=st[k];if(!arr||!arr.length)continue;const p=arr[arr.length-1];let ic=idCache.get(k);
+   if(ic){m.set(k,Object.assign({},p,{n:ic.n,lk:ic.lk,s:ic.s,c:ic.c}))}else{idCache.set(k,{n:p.n,lk:p.lk,s:p.s,c:p.c});m.set(k,p)}}
+  presenceMap.clear();for(const [k,v] of m)presenceMap.set(k,v);
+  for(const k of [...liveMap.keys()])if(!m.has(k))liveMap.delete(k);
+  for(const k of [...idCache.keys()])if(!m.has(k))idCache.delete(k);
+  roomReady=true;
+ });
+ pch.on('broadcast',{event:'mv'},({payload:p})=>{if(!p||p.k===MY_ID)return;liveMap.set(p.k,{x:p.x,z:p.z,sl:p.sl?1:0})});
+ pch.on('broadcast',{event:'id'},({payload:p})=>{if(!p||p.k===MY_ID)return;idCache.set(p.k,{n:p.n,lk:p.lk,s:p.s,c:p.c});const cur=presenceMap.get(p.k);if(cur){cur.n=p.n;cur.lk=p.lk;cur.s=p.s;cur.c=p.c}});
+ pch.on('broadcast',{event:'say'},({payload:p})=>{const a=findPeer(p.k);if(a&&p.m){a.w=p.w;a.msg=p.m}});
+ pch.on('broadcast',{event:'ball'},({payload:p})=>{const a=findPeer(p.k);if(a&&a.th!==p.t){a.th=p.t;throwBall(p.x,p.z,p.tx,p.tz)}});
+ pch.on('broadcast',{event:'light'},({payload:p})=>{const a=findPeer(p.k);if(a)a.lt=p.t;if(!cer&&p.t>Date.now()-4000)startCer()});
+ pch.subscribe(status=>{
+  if(status==='SUBSCRIBED'){roomReady=true;lastTrackAt=0;trackIdentity();sendLive()}
+  else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){roomReady=false;presenceMap.clear();liveMap.clear();scheduleReconnect()}
+ });
+}
+connectChannel();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!pch||pch.state!=='joined')scheduleReconnect();else{trackIdentity();sendLive()}}});
 function wishRow(id,w){return{id:id,t:w.t,x:w.x,y:w.y,z:w.z,c:w.c,by_name:w.by==null?null:String(w.by).slice(0,20),ts:w.ts}}
 function wishFrom(r){return{t:r.t,x:r.x,y:r.y,z:r.z,c:r.c,by:r.by_name||'',ts:r.ts}}
 function manRow(id,w){return{id:id,x:w.x,z:w.z,s:w.s,by_name:w.by==null?null:String(w.by).slice(0,20),ts:w.ts}}
@@ -308,7 +328,7 @@ function addOrn(id,w){if(om[id])return;
  g.userData={w,id,ph:Math.random()*6};orn.add(g);om[id]=g}
 function saveWish(w){const id='w'+w.ts+Math.random().toString(36).slice(2,6);addOrn(id,w);if(db)db.collection('wishes').doc(id).set(w).catch(()=>toast('저장에 실패했어요 (이 화면에서만 보여요)'));else toast('저장소 연결 전이라 이 화면에서만 보여요')}
 function toast(t){const o=$('toast');o.textContent=t;o.style.display='block';clearTimeout(o._t);o._t=setTimeout(()=>o.style.display='none',3500)}
-function push(){try{room&&room.presence({x:+st.x.toFixed(1),z:+st.z.toFixed(1),c:st.c,n:st.n,w:me.w,m:me.msg||'',s:st.sd,lk:[L.sx,L.c,L.h,L.sc,L.cp,L.hr,L.hc],sl:st.sled,th:st.th,lt:st.lt})}catch(e){}}
+function push(){try{room.presence({x:+st.x.toFixed(1),z:+st.z.toFixed(1),c:st.c,n:st.n,s:st.sd,lk:[L.sx,L.c,L.h,L.sc,L.cp,L.hr,L.hc]});sendLive()}catch(e){}}
 function say(t){me.msg=t;me.w=Date.now();push();bcast('say',{w:me.w,m:me.msg})}
 function wow(){say('우와~!')}
 // input
@@ -337,7 +357,7 @@ $('go').onclick=()=>{const t=$('inp').value.trim();if(!t)return;$('panel').style
 $('inp').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
 $('bWow').onclick=()=>openP('chat','하고 싶은 말을 적어요 (30자)','말하기','예) 트리 정말 크다!');
 const ent=$('entry'),ni=$('nameIn');
-function setName(n){st.n=n;me.g.remove(me.nm);me.nm=label(n,256,72,38,'#fff','#2a1a3ecc');me.nm.scale.set(4.6,1.3,1);me.nm.position.y=6.4;me.g.add(me.nm);push()}
+function setName(n){st.n=n;me.g.remove(me.nm);me.nm=label(n,256,72,38,'#fff','#2a1a3ecc');me.nm.scale.set(4.6,1.3,1);me.nm.position.y=6.4;me.g.add(me.nm);push();bcast('id',{n:st.n,lk:[L.sx,L.c,L.h,L.sc,L.cp,L.hr,L.hc],s:st.sd,c:st.c})}
 function enter(){const n=ni.value.trim().slice(0,10)||st.n;try{localStorage.setItem('xmasName',n)}catch(e){}setName(n);ent.style.display='none'}
 $('enterBtn').onclick=enter;ni.addEventListener('keydown',e=>{if(e.key==='Enter')enter()});
 $('bLook').onclick=()=>{ni.value=st.n;buildRows();$('eT').textContent='🎨 내 모습 꾸미기';$('enterBtn').textContent='✅ 완료';ent.style.display='flex'};
@@ -419,7 +439,7 @@ if(c>=5&&!cer.f){cer.f=1;for(let i=0;i<7;i++)burst(R(-20,20),R(60,100),R(-20,20)
 if(c>7){cer=null;cd.style.display='none'}}
 sparkU.uB.value=lv;tree.star.material.color.setHex(0xffc02a).multiplyScalar(Math.min(1,.3+.7*lv))}
 // customize
-function applyLook(){const pos=me.g.position.clone(),ry=me.g.rotation.y;scene.remove(me.g);me=who(0,st.n,false,st.sd,L);me.g.position.copy(pos);me.g.rotation.y=ry;st.c=L.sx?0xd2303a:PAL[L.c%6];try{localStorage.setItem('xmasLook',JSON.stringify(L))}catch(e){}push()}
+function applyLook(){const pos=me.g.position.clone(),ry=me.g.rotation.y;scene.remove(me.g);me=who(0,st.n,false,st.sd,L);me.g.position.copy(pos);me.g.rotation.y=ry;st.c=L.sx?0xd2303a:PAL[L.c%6];try{localStorage.setItem('xmasLook',JSON.stringify(L))}catch(e){}push();bcast('id',{n:st.n,lk:[L.sx,L.c,L.h,L.sc,L.cp,L.hr,L.hc],s:st.sd,c:st.c})}
 const hex=c=>'#'+c.toString(16).padStart(6,'0');
 function rowSet(id,items,key){const el=$(id);el.innerHTML='';items.forEach((it,i)=>{const b=document.createElement('button');b.className=(it.c?'sw':'')+(L[key]===i?' sel':'');if(it.c)b.style.background=it.c;else b.textContent=it.t;b.onclick=()=>{L[key]=i;applyLook();buildRows()};el.appendChild(b)})}
 function buildRows(){rowSet('rSx',[{t:'👸 드레스'},{t:'🎅 산타'}],'sx');rowSet('rCoat',PAL.map(c=>({c:hex(c)})),'c');rowSet('rHr',[{t:'긴머리'},{t:'단발'},{t:'포니테일'},{t:'양갈래'},{t:'똥머리'}],'hr');rowSet('rHc',[0x2a1a14,0x6a3a1e,0xc8883a,0xe8cf7a,0xd8587a,0xb8c0d8].map(c=>({c:hex(c)})),'hc');rowSet('rHat',[{t:'뾰족 모자'},{t:'털모자'},{t:'모자 없음'}],'h');rowSet('rSc',[0xffffff,0xe2403a,0xf2b632,0x35b58a].map(c=>({c:hex(c)})),'sc');rowSet('rCp',PAL.map(c=>({c:hex(c)})),'cp');
@@ -461,7 +481,7 @@ function frame(){requestAnimationFrame(frame);const dt=Math.min(clk.getDelta(),.
  if(mv){const s=Math.min(d,(st.sled?32:15)*dt);st.x+=dx/d*s;st.z+=dz/d*s;me.g.rotation.y=Math.atan2(dx,dz);
   let r=Math.hypot(st.x,st.z);if(r<27){st.x*=27/r;st.z*=27/r}if(r>150){st.x*=150/r;st.z*=150/r}
   for(const c of cols){const ex=st.x-c.x,ez=st.z-c.z,e=Math.hypot(ex,ez);if(e<c.r){st.x=c.x+ex/e*c.r;st.z=c.z+ez/e*c.r}}
-  if(now-lp>120){lp=now;push()}}
+  if(now-lp>150){lp=now;push()}}
  me.g.position.set(st.x,st.sled?.6:(mv?Math.abs(Math.sin(t*10))*.25:0),st.z);me.sled.visible=!!st.sled;anim(me,now,t,mv&&!st.sled);
  for(const n of npcs){if(now>n.nx){n.msg='우와~!';n.w=now;n.nx=now+R(4000,13000)}anim(n,now,t+n.nx%7,false)}
  if(room){const seen={};let c=1;for(const p of room.peers()){if(p.isMe||!p.presence||p.presence.x==null)continue;c++;seen[p.peer]=1;let a=peers[p.peer];
@@ -481,7 +501,7 @@ function frame(){requestAnimationFrame(frame);const dt=Math.min(clk.getDelta(),.
  dist+=(tdist-dist)*.07;const f=Math.max(0,Math.min(1,(dist-22)/200)),ty=4+f*55+Math.max(0,-pitch)*80,ff=Math.min(1,f*1.6);
  cam.position.set(st.x+Math.sin(yaw)*Math.cos(pitch)*dist,Math.max(1.8,3+Math.sin(pitch)*dist+f*15),st.z+Math.cos(yaw)*Math.cos(pitch)*dist);
  cam.lookAt(st.x*(1-ff*.9),ty,st.z*(1-ff*.9));
- tourUpd(now);cerCam(now);fa=fa*.95+dt*.05;if(now-lastQ>2500){lastQ=now;if(fa>.034&&pr>1.5){pr=Math.max(1.5,pr-.5);ren.setPixelRatio(pr);if(comp)comp.setPixelRatio(pr);resize()}}
+ tourUpd(now);cerCam(now);fa=fa*.95+dt*.05;if(now-lastQ>2500){lastQ=now;if(now-lastHb>2000){lastHb=now;sendLive()}if(fa>.034&&pr>1.5){pr=Math.max(1.5,pr-.5);ren.setPixelRatio(pr);if(comp)comp.setPixelRatio(pr);resize()}}
  updTags();comp?comp.render():ren.render(scene,cam)}
 frame();
 push();
