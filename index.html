@@ -262,7 +262,7 @@ const orn=new T.Group(),om={};scene.add(orn);let placing=null;
 // ===== Supabase: realtime room (Presence=identity, Broadcast=live state) & wish/snowman DB =====
 const SB_URL='https://emffhqseygsvoxqnmipv.supabase.co';
 const SB_KEY='sb_publishable_2WB1tSeKFinpDLhw_XTvQQ_RKdAMlU_';
-const sb=window.supabase.createClient(SB_URL,SB_KEY,{realtime:{params:{eventsPerSecond:20}}});
+const sb=window.supabase.createClient(SB_URL,SB_KEY,{realtime:{timeout:20000,params:{eventsPerSecond:20}}});
 const MY_ID='p'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
 let meState=null,roomReady=false,pch=null,lastTrackAt=0,trackTimer=null,reconnectTimer=null,lastHb=0,connectingCh=false;
 const trackTimes=[];
@@ -323,7 +323,7 @@ const db={collection(name){
  let chan=null;const row=n=>n==='wishes'?wishRow:manRow,from=n=>n==='wishes'?wishFrom:manFrom;
  const load=cb=>{sb.from(name).select('*').then(({data,error})=>{if(error||!data)return;cb({docs:data.map(r=>({id:r.id,data:()=>from(name)(r)}))})})};
  return{
-  doc(id){return{set(w){return sb.from(name).upsert(row(name)(id,w))}}},
+  doc(id){return{set(w){return Promise.resolve(sb.from(name).upsert(row(name)(id,w))).then(r=>{if(r&&r.error)throw r.error;return r})}}},
   onSnapshot(cb){load(cb);if(chan)sb.removeChannel(chan);chan=sb.channel('db-'+name+'-'+MY_ID).on('postgres_changes',{event:'*',schema:'public',table:name},()=>load(cb)).subscribe()}
  };
 }};
